@@ -15,9 +15,20 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
+      - name: Point to preinstalled SDK
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-      - uses: gradle/actions/setup-gradle@v3
+      - name: Ensure SDK components
+        run: |
+          SDKM=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n1 || true)
+          echo "sdkmanager: $SDKM"
+          if [ -n "$SDKM" ]; then
+            yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+            "$SDKM" "platforms;android-35" "build-tools;35.0.0" || true
+          fi
+          ls "$ANDROID_HOME/platforms" || true
+
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
 
@@ -25,6 +36,8 @@ jobs:
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: warn
