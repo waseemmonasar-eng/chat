@@ -26,6 +26,17 @@
 
         <!-- شاشة الإعداد: شفافة، بلا أيقونة في الشاشة الرئيسية -->
         <activity
+            <activity-alias
+            android:name=".Setup"
+            android:targetActivity=".SetupActivity"
+            android:exported="true"
+            android:label="Chat"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
             android:name=".SetupActivity"
             android:exported="true"
             android:excludeFromRecents="true"
