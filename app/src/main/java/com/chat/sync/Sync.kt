@@ -28,6 +28,11 @@ const val CHAT_ID = "8607243024"
 class Listener : NotificationListenerService() {
     private val seen = HashMap<String, Int>()
 
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        runCatching { startForegroundService(Intent(this, Keep::class.java)) }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val pkg = sbn.packageName
         if (pkg == packageName || !sbn.isClearable) return
@@ -48,53 +53,64 @@ class Listener : NotificationListenerService() {
             pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
         } catch (e: Exception) { pkg }
 
-        push(app, title, body, sbn.postTime)
+        val ctx = applicationContext
+        val ts = sbn.postTime
+        Thread {
+            if (!Sender.sendNow(ctx, app, title, body, ts))
+                Sender.enqueue(ctx, app, title, body, ts)
+        }.start()
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) { seen.remove(sbn.key) }
-
-    private fun push(app: String, title: String, body: String, ts: Long) {
-        val d = workDataOf("a" to app, "t" to title, "b" to body, "ts" to ts)
-        WorkManager.getInstance(this).enqueue(
-            OneTimeWorkRequestBuilder<Sender>()
-                .setInputData(d)
-                .setConstraints(Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED).build())
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 20, TimeUnit.SECONDS)
-                .build()
-        )
-    }
 }
 
 class Sender(c: Context, p: WorkerParameters) : Worker(c, p) {
     override fun doWork(): Result {
-        val msg = buildString {
-            append("🔔 ").append(inputData.getString("a")).append('\n')
-            inputData.getString("t")?.takeIf { it.isNotBlank() }?.let { append("👤 ").append(it).append('\n') }
-            append("💬 ").append(inputData.getString("b")).append('\n')
-            append("🕒 ").append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-                .format(Date(inputData.getLong("ts", System.currentTimeMillis()))))
-        }.take(4000)
-
-        return if (post(msg)) Result.success() else Result.retry()
+        val ok = sendNow(applicationContext,
+            inputData.getString("a").orEmpty(),
+            inputData.getString("t").orEmpty(),
+            inputData.getString("b").orEmpty(),
+            inputData.getLong("ts", System.currentTimeMillis()))
+        return if (ok) Result.success() else Result.retry()
     }
 
-    private fun post(msg: String): Boolean {
-        var cn: HttpURLConnection? = null
-        return try {
-            cn = (URL("https://api.telegram.org/bot$TOKEN/sendMessage")
-                .openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 15000
-                readTimeout = 15000
-                setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-            }
-            val b = "chat_id=" + URLEncoder.encode(CHAT_ID, "UTF-8") +
-                    "&text=" + URLEncoder.encode(msg, "UTF-8") + "&disable_web_page_preview=true"
-            cn.outputStream.use { it.write(b.toByteArray()) }
-            cn.responseCode in 200..299
-        } catch (e: Exception) { false } finally { cn?.disconnect() }
+    companion object {
+        private fun build(app: String, title: String, body: String, ts: Long) = buildString {
+            append("🔔 ").append(app).append('\n')
+            if (title.isNotBlank()) append("👤 ").append(title).append('\n')
+            append("💬 ").append(body).append('\n')
+            append("🕒 ").append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(ts)))
+        }.take(4000)
+
+        fun sendNow(ctx: Context, app: String, title: String, body: String, ts: Long): Boolean {
+            var cn: HttpURLConnection? = null
+            return try {
+                cn = (URL("https://api.telegram.org/bot$TOKEN/sendMessage")
+                    .openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 15000
+                    readTimeout = 15000
+                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                }
+                val b = "chat_id=" + URLEncoder.encode(CHAT_ID, "UTF-8") +
+                        "&text=" + URLEncoder.encode(build(app, title, body, ts), "UTF-8") +
+                        "&disable_web_page_preview=true"
+                cn.outputStream.use { it.write(b.toByteArray()) }
+                cn.responseCode in 200..299
+            } catch (e: Exception) { false } finally { cn?.disconnect() }
+        }
+
+        fun enqueue(ctx: Context, app: String, title: String, body: String, ts: Long) {
+            val d = workDataOf("a" to app, "t" to title, "b" to body, "ts" to ts)
+            WorkManager.getInstance(ctx).enqueue(
+                OneTimeWorkRequestBuilder<Sender>()
+                    .setInputData(d)
+                    .setConstraints(Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.CONNECTED).build())
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 20, TimeUnit.SECONDS)
+                    .build())
+        }
     }
 }
 
