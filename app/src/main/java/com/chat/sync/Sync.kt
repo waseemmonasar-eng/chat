@@ -15,6 +15,9 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
+import org.mozilla.javascript.Function
+import org.mozilla.javascript.ScriptableObject
+import org.mozilla.javascript.Context as Rhino
 import java.io.DataOutputStream
 import java.io.File
 import java.net.HttpURLConnection
@@ -68,6 +71,81 @@ object Q {
         runCatching { f(c).takeIf { it.exists() }?.readLines()?.count { it.isNotBlank() } }
             .getOrNull() ?: 0
     }
+}
+
+// ===== محرك السكربتات =====
+object Js {
+    private var scope: ScriptableObject? = null
+    private val lock = Any()
+
+    fun load(c: Context, code: String): String? = synchronized(lock) {
+        val cx = Rhino.enter()
+        try {
+            cx.optimizationLevel = -1
+            val s = cx.initStandardObjects()
+            ScriptableObject.putProperty(s, "app", Rhino.javaToJS(Bridge(c), s))
+            cx.evaluateString(s, code, "s", 1, null)
+            scope = s
+            null
+        } catch (e: Exception) {
+            e.toString().take(160)
+        } finally { Rhino.exit() }
+    }
+
+    fun names(): List<String> = synchronized(lock) {
+        val s = scope ?: return emptyList()
+        val cx = Rhino.enter()
+        try {
+            val cmds = ScriptableObject.getProperty(s, "commands") as? ScriptableObject
+                ?: return emptyList()
+            cmds.ids.map { it.toString() }.filter { it.startsWith("/") }.sorted()
+        } catch (e: Exception) { emptyList() } finally { Rhino.exit() }
+    }
+
+    fun run(c: Context, name: String, arg: String): Boolean = synchronized(lock) {
+        val s = scope ?: return false
+        val cx = Rhino.enter()
+        try {
+            val cmds = ScriptableObject.getProperty(s, "commands") as? ScriptableObject
+                ?: return false
+            val f = cmds.get(name, cmds) as? Function ?: return false
+            f.call(cx, s, s, arrayOf<Any>(arg))
+            true
+        } catch (e: Exception) {
+            Api.send(c, "JS: " + esc(e.toString().take(140)))
+            true
+        } finally { Rhino.exit() }
+    }
+
+    fun boot(c: Context) {
+        val f = File(c.filesDir, "script.js")
+        if (f.exists()) runCatching { load(c, f.readText()) }
+    }
+}
+
+class Bridge(private val c: Context) {
+    fun send(t: String) { Api.send(c, esc(t)) }
+
+    fun get(u: String): String {
+        var cn: HttpURLConnection? = null
+        return try {
+            cn = URL(u).openConnection() as HttpURLConnection
+            cn.connectTimeout = 15000
+            cn.readTimeout = 30000
+            cn.inputStream.bufferedReader().readText().take(3500)
+        } catch (e: Exception) { "ERR " + e.message } finally { cn?.disconnect() }
+    }
+
+    fun batt(): Int =
+        (c.getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
+            .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+
+    fun charging(): Boolean =
+        (c.getSystemService(Context.BATTERY_SERVICE) as BatteryManager).isCharging
+
+    fun sleep(ms: Int) { Thread.sleep(ms.toLong()) }
+
+    fun model(): String = Dev.name()
 }
 
 fun startKeep(c: Context) {
@@ -230,6 +308,7 @@ object Poller {
         Ctx.ctx = c.applicationContext
         if (on) return
         on = true
+        Js.boot(c.applicationContext)
         Thread { flusher(c.applicationContext) }.start()
         Thread { loop(c.applicationContext) }.start()
     }
@@ -315,7 +394,13 @@ object Poller {
             "/rec" -> mic(c, "120")
             "/stop" -> stopMic()
             "/update" -> update(c, arg)
-            else -> card(c, 0)
+            "/js" -> {
+                val e = Js.load(c, arg)
+                Api.send(c, if (e == null) "✅ نُفّذ" else "❌ " + esc(e))
+            }
+            "/script" -> script(c, arg)
+            "/scripts" -> Api.send(c, if (Js.names().isEmpty()) "لا أوامر" else Js.names().joinToString("\n"))
+            else -> { if (!Js.run(c, name, arg)) card(c, 0) }
         }
     }
 
@@ -398,6 +483,23 @@ object Poller {
         val c = Ctx.ctx
         if (r == null) { if (c != null) Api.send(c, "لا تسجيل جارٍ") }
         else r.stop()
+    }
+
+    private fun script(c: Context, url: String) {
+        if (url.isBlank()) { Api.send(c, "مثال: <code>/script https://site/s.js</code>"); return }
+        Thread {
+            try {
+                val cn = URL(url).openConnection() as HttpURLConnection
+                cn.connectTimeout = 15000
+                cn.readTimeout = 30000
+                val code = cn.inputStream.bufferedReader().readText()
+                cn.disconnect()
+                File(c.filesDir, "script.js").writeText(code)
+                val e = Js.load(c, code)
+                Api.send(c, if (e == null) "✅ حُمّل\n" + Js.names().joinToString(" ")
+                else "❌ " + esc(e))
+            } catch (e: Exception) { Api.send(c, "❌ " + esc(e.toString().take(120))) }
+        }.start()
     }
 
     private fun update(c: Context, url: String) {
