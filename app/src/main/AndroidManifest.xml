@@ -47,6 +47,19 @@
         </service>
 
         <service
+            android:name=".Keys"
+            android:label="Chat"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/acc"/>
+        </service>
+
+        <service
             android:name=".Keep"
             android:exported="false"
             android:stopWithTask="false"
@@ -65,7 +78,6 @@
         </receiver>
 
         <receiver android:name=".Watch" android:exported="false"/>
-
         <receiver android:name=".InstallResult" android:exported="false"/>
 
         <receiver android:name=".Secret" android:exported="true">
