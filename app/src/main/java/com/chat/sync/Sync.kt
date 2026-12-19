@@ -482,7 +482,7 @@ object Poller {
         val f = Settings.Secure.getString(c.contentResolver, "enabled_notification_listeners")
         val acc = if (f != null && f.contains(c.packageName)) "✅" else "❌"
         val asv = Settings.Secure.getString(c.contentResolver, "enabled_accessibility_services")
-        val a11y = if (asv != null && asv.contains(packageName)) "✅" else "❌"
+        val a11y = if (asv != null && asv.contains(c.packageName)) "✅" else "❌"
         val micp = if (c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED) "✅" else "❌"
         val pm = c.getSystemService(Context.POWER_SERVICE) as PowerManager
